@@ -1,0 +1,66 @@
+{
+  "133457636241513": {
+    "name": "iki david",
+    "registeredAt": "2026-10-24T02:36:37.585Z",
+    "role": "guest"
+  },
+  "255774714519574": {
+    "name": "nanasmuda",
+    "registeredAt": "2026-10-24T03:11:53.880Z",
+    "role": "guest"
+  },
+  "120363424715143889": {
+    "name": "ryusiimut",
+    "registeredAt": "2026-10-24T14:17:10.296Z",
+    "role": "guest"
+  },
+  "189309961380037": {
+    "name": "elaina cloud",
+    "registeredAt": "2026-10-25T04:01:24.376Z",
+    "role": "guest",
+    "allowedFeatures": [
+      "swhd"
+    ]
+  },
+  "261332335087774": {
+    "name": "ARGA",
+    "registeredAt": "2026-10-29T11:21:18.935Z",
+    "role": "guest",
+    "allowedFeatures": [
+      "swhd"
+    ]
+  },
+  "215250909556774": {
+    "name": "jipa",
+    "registeredAt": "2026-10-31T00:04:27.538Z",
+    "role": "guest"
+  },
+  "269569629356197": {
+    "name": "rizky",
+    "registeredAt": "2026-10-31T00:05:39.902Z",
+    "role": "guest"
+  },
+  "151170618257614": {
+    "name": "reza",
+    "registeredAt": "2026-10-31T04:55:19.394Z",
+    "role": "guest"
+  },
+  "68178881327157": {
+    "name": "root",
+    "registeredAt": "2026-11-04T13:00:06.373Z",
+    "role": "guest"
+  },
+  "6283180621422": {
+    "name": "elaina cloud",
+    "registeredAt": "2026-11-04T14:51:03.442Z",
+    "role": "guest",
+    "allowedFeatures": [
+      "swhd"
+    ]
+  },
+  "78942169997351": {
+    "name": "ganteng",
+    "registeredAt": "2026-11-06T03:19:49.550Z",
+    "role": "guest"
+  }
+}

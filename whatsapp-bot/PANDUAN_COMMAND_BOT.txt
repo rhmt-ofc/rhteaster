@@ -1,0 +1,222 @@
+================================================================================
+          PANDUAN LENGKAP & KUMPULAN COMMAND WHATSAPP AGENT BOT
+                     (ANTIGRAVITY AI DEVOPS ASSISTANT)
+================================================================================
+Versi Sistem : 2.5 (High-Craft Edition)
+Arsitektur   : Baileys Multi-Device + Hot Reload Engine
+Akses Utama  : Tuan Rahmat (Super-Admin Owner)
+Nomor Bot    : +62 883-2844-3252
+Nomor Owner  : +62 851-8743-4573 (LID: 78405198458902)
+================================================================================
+
+[DAFTAR ISI]
+1. PROMPT TERMINAL LINUX SHELL LANGSUNG DARI WA (BARU ⚡)
+2. ASISTEN AGENT DEVOPS & KODING OTONOM (.agen)
+3. REMOTION VIDEO CREATOR & RENDER ENGINE (/remotion)
+4. ASISTEN AI MULTIMODAL & SWITCHING MODEL (.ai, .model, .akun)
+5. 9ROUTER AI GATEWAY & TOKEN SAVER (.9r, .9router, .9ai) (BARU 🔀)
+6. NATIVE MEDIA TOOLS (Cepat & Tanpa Token AI)
+7. MONITORING SERVER & PEMELIHARAAN SISTEM (.status, .pm2, .top)
+8. CRM & AUTOMATION SCRIPT (.crm, .run)
+9. PERINTAH MANAJEMEN GRUP (.self on/off)
+10. TIPS & SHORTCUT PENGGUNAAN CEPAT
+
+================================================================================
+1. PROMPT TERMINAL LINUX SHELL LANGSUNG DARI WA (BARU ⚡)
+================================================================================
+Kini Tuan Rahmat bisa mengetikkan perintah shell Linux secara langsung melalui
+chat WhatsApp tanpa perlu membuka aplikasi SSH terminal!
+
+[Format Pemanggilan]:
+• $ <perintah>
+• > <perintah>
+• .sh <perintah>
+• .bash <perintah>
+• pm2 <perintah> (otomatis dideteksi)
+
+[Contoh Penggunaan Langsung di WhatsApp]:
+1. Monitoring PM2:
+   $ pm2 status
+   $ pm2 logs wa-bot --lines 30
+   $ pm2 restart wa-bot   (aman: bot membalas dulu sebelum restart otomatis)
+
+2. Cek Resource & Storage VPS:
+   $ df -h && free -m
+   $ uptime
+   $ lscpu | grep "Model name\|CPU(s):"
+
+3. Operasi Git & File:
+   $ git -C /home/rdev/wa-agent-bot status
+   $ ls -la /home/rdev
+   $ head -n 50 /home/rdev/wa-agent-bot/config.js
+
+4. Proses & Port Jaringan:
+   $ ps aux | grep node
+   $ ss -tulpn
+
+*Output Output Panjang: Jika keluaran perintah melebihi 3.000 karakter,
+ bot akan menampilkan cuplikan awal dan otomatis melampirkan berkas .txt lengkap!
+
+================================================================================
+2. ASISTEN AGENT DEVOPS & KODING OTONOM (.agen)
+================================================================================
+Asisten tingkat agen cerdas untuk melakukan coding, inspeksi bug, eksekusi task
+multistep, memodifikasi repositori, dan verifikasi mandiri.
+
+[Format]:
+.agen <instruksi lengkap>
+
+[Contoh Penggunaan]:
+• .agen buatkan file script test.py yang menghitung diskon 15% lalu jalankan
+• .agen periksa kenapa error di file index.js dan perbaiki secara bedah presisi
+• .agen push perubahan terbaru wa-agent-bot ke repositori GitHub
+• .agen buat komponen kartu hero baru di proyek Remotion
+
+*Fitur Live Progress: Saat agen bekerja, Tuan akan melihat bubble WhatsApp yang
+ ter-update langsung secara dinamis:
+ [01] Membaca file... -> [02] Eksekusi bash... -> [03] Selesai.
+
+================================================================================
+3. REMOTION VIDEO CREATOR & RENDER ENGINE (/remotion)
+================================================================================
+Eksekusi render video Remotion berbasis React secara otomatis langsung dari WA.
+
+[Format]:
+• /remotion                     : Kirim dokumen .zip dengan caption /remotion
+• /remotion default             : Render proyek template bawaan (rhmt-review)
+• /remotion --preview           : Render kilat 10 detik pertama untuk pratinjau
+• /remotion --scale=0.5         : Render resolusi 540p super hemat CPU & cepat
+• /remotion --still=150         : Ambil tangkapan layar (thumbnail PNG) frame ke-150
+• /remotion [NamaKomposisi]     : Render komposisi spesifik (misal: /remotion Main)
+
+================================================================================
+4. ASISTEN AI MULTIMODAL & SWITCHING MODEL (.ai, .model, .akun)
+================================================================================
+Asisten cerdas untuk tanya jawab umum, brainstorming, analisa gambar, riset web.
+
+[Perintah AI]:
+• .ai <pertanyaan/prompt>       : Tanya jawab AI dengan browsing web live
+• (Kirim Foto) + .ai jelaskan   : Analisis gambar visual secara multimodal
+• .stop / .reset                : Hentikan task berjalan & bersihkan konteks sesi
+
+[Ganti Engine Model AI]:
+• .model                        : Lihat status & daftar model yang tersedia (tampilan simpel)
+• .model <nomor/nama>           : Ganti model (contoh: .model 2 atau .model argon)
+  1. Gemini 4 Argon (Low)
+  2. Gemini 4 Argon (Medium)
+  3. Gemini 4 Argon (High)
+  4. Gemini 3.8 Flash (Low)
+  5. Gemini 3.8 Flash (Medium)
+  6. Gemini 3.8 Flash (High)
+  7. Claude Sonnet 5.5 (Low)
+  8. Claude Sonnet 5.5 (Medium)
+  9. Claude Sonnet 5.5 (High)
+  10. Claude Opus 5.5 (Low)
+  11. Claude Opus 5.5 (Medium)
+  12. Claude Opus 5.5 (High)
+  13. Claude Sonnet 4.6 (Thinking)
+  14. Claude Opus 4.6 (Thinking)
+  15. GPT-OSS 120B (Medium)
+
+[Manajemen Multi-Akun Antigravity]:
+• .akun / .accounts             : Lihat daftar akun AGY yang terpasang
+• .switch <nomor/nama>          : Pindah akun aktif seketika
+• .kuota / .quota               : Cek batas sisa kuota token akun aktif
+
+================================================================================
+4.5. 9ROUTER AI GATEWAY & TOKEN SAVER (.9r, .9router, .9ai)
+================================================================================
+Gateway AI mandiri lokal di VPS (port 20128) untuk kompresi token (hemat 20-40%),
+auto-fallback multi-provider, dan kontrol serba dari WhatsApp tanpa OpenCode.
+
+• .9r / .9router                : Tampilkan status & menu ringkas kontrol 9Router
+• .9r status                    : Cek resource CPU, RAM, port, uptime, dan endpoint
+• .9r providers / .9r list      : Lihat daftar provider & API key yang tersambung
+• .9r add <provider> <apiKey>   : Sambungkan provider baru langsung dari chat WA
+                                  (gemini, deepseek, openai, groq, openrouter, anthropic, dll)
+• .9r del <id/nama>             : Hapus/putus koneksi provider tertentu
+• .9r free                      : Katalog model AI gratis (zero cost) 9Router
+• .9ai <prompt>                 : Tanya AI langsung melalui gateway lokal 9Router
+• .9r restart                   : Muat ulang service PM2 9router
+
+================================================================================
+5. NATIVE MEDIA TOOLS (Cepat & Tanpa Token AI)
+================================================================================
+Tools native yang berjalan instan tanpa mengonsumsi kuota AI model:
+
+• .img <deskripsi visual>       : Generator gambar AI resolusi tinggi (~7-10 detik)
+• .pint <kata kunci>            : Ambil carousel inspirasi foto HD dari Pinterest
+• .tt <link tiktok>             : Unduh video TikTok jernih tanpa watermark
+• .ttmp3 <link tiktok>          : Ambil audio MP3 saja dari video TikTok
+• .sound <link tiktok>          : Deteksi judul lagu asli via database Shazam
+• .ytdl <link youtube>          : Unduh video YouTube format MP4
+• .ytmp3 <link youtube>         : Unduh musik/audio YouTube format MP3
+• .toimg                        : Reply stiker apa saja untuk diubah jadi PNG
+• .hd / .remini                 : Reply gambar untuk meningkatkan ketajaman/resolusi
+• .hdstatus / .clearstatus      : Optimasi video/foto Status WA jernih anti-buram (hingga 90s & auto-split)
+• .ss <url web>                 : Screenshot layar penuh website live
+• .dns <nama domain>            : Cek DNS record dan IP server tujuan
+
+================================================================================
+6. MONITORING SERVER & PEMELIHARAAN SISTEM
+================================================================================
+Pemantauan kesehatan host VPS dan proses bot:
+
+• .status / .pm2 / pm2 status   : Ringkasan CPU, RAM, Disk VPS & Status PM2
+• .ping                         : Latensi dan respon waktu koneksi bot
+• .top                          : 5 proses pemakan CPU & memori terbesar di server
+• .laporan / .report            : Buat laporan audit harian VPS seketika
+• .pm2 logs                     : Lihat 30 baris log PM2 terkini
+• .restart                      : Muat ulang proses bot di PM2 (3-5 detik)
+• .reload                       : Hot reload semua modul tanpa disconnect socket WA
+
+================================================================================
+7. CRM & AUTOMATION SCRIPT (.crm, .run)
+================================================================================
+• .crm                          : Quote pesan apa saja lalu bungkus menjadi format
+                                  crm_message.js yang siap dieksekusi
+• .run                          : Reply file crm_message.js untuk menyebarkan pesan
+                                  secara terstruktur otomatis ke target
+
+================================================================================
+8. PERINTAH MANAJEMEN GRUP (.self on/off)
+================================================================================
+Fitur pengunci agar bot diam / tidak merespon di grup tertentu jika dibutuhkan:
+
+• .self on   (atau "kamu diam") : Kunci bot agar diam total hanya di grup tersebut
+• .self off  (atau "kamu aktif"): Aktifkan kembali respon bot di grup tersebut
+• .self list                    : Cek daftar grup yang sedang di-mute
+
+================================================================================
+8.5. KONTROL AKSES PRIVASI GLOBAL BOT (.private / .public / .mode)
+================================================================================
+Kunci seluruh menu, perintah, dan percakapan bot khusus untuk Owner:
+
+• .private (atau .mode private) : Kunci bot total. Hanya Tuan Rahmat yang bisa mengakses semua menu & fitur.
+• .public  (atau .mode public)  : Buka akses menu publik untuk pengguna umum / tamu.
+• .mode                         : Cek status mode bot saat ini (Private vs Public).
+
+================================================================================
+8.6. KONTROL HAK AKSES FITUR PENGGUNA (.izinkan / .cabut / .listakses)
+================================================================================
+Memberikan izin akses fitur khusus (seperti .swhd / .hdstatus) kepada pengguna tamu:
+
+• .izinkan <user/nomor> <fitur> : Beri izin akses fitur (contoh: .izinkan elainacloud swhd)
+• .cabut <user/nomor> <fitur>   : Cabut izin akses fitur pengguna
+• .listakses                    : Cek daftar pengguna yang memiliki izin akses fitur khusus
+
+
+================================================================================
+9. PANDUAN CEPAT (CHEATSHEET)
+================================================================================
+Mau jalankan perintah shell?   -> Ketik: $ pm2 status
+Mau perbaiki kode otonom?     -> Ketik: .agen <masalah>
+Mau ganti model AI?           -> Ketik: .model 4
+Mau unduh lagu TikTok?        -> Ketik: .ttmp3 <link>
+Mau render template video?    -> Ketik: /remotion default
+Mau kirim panduan ini lagi?   -> Ketik: .panduan
+
+================================================================================
+                    DIBUAT DENGAN TASTE & STANDAR TINGGI
+                         UNTUK TUAN RAHMAT (OWNER)
+================================================================================

@@ -1,0 +1,27 @@
+{
+  "name": "rhteaster",
+  "version": "1.0.0",
+  "description": "Unified Bot Architecture & VPS DevOps Ecosystem (Telegram Agent & WhatsApp Baileys Bot)",
+  "main": "ecosystem.config.js",
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "start": "bash scripts/start.sh",
+    "stop": "bash scripts/stop.sh",
+    "restart": "pm2 restart tg-bot wa-bot",
+    "status": "pm2 status",
+    "logs:tg": "pm2 logs tg-bot",
+    "logs:wa": "pm2 logs wa-bot"
+  },
+  "keywords": [
+    "vps",
+    "bot",
+    "telegram",
+    "whatsapp",
+    "baileys",
+    "telegraf",
+    "antigravity",
+    "devops"
+  ],
+  "author": "rhmt-ofc",
+  "license": "ISC"
+}

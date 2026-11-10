@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+package-lock.json
+
+# Logs & PIDs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# WhatsApp Sessions & Auth
+whatsapp-bot/session_auth/*
+!whatsapp-bot/session_auth/.gitkeep
+
+# Temporary Tasks & Downloads
+whatsapp-bot/temp_tasks/*
+whatsapp-bot/output_videos/*
+!whatsapp-bot/output_videos/.gitkeep
+telegram-bot/downloads/*
+!telegram-bot/downloads/.gitkeep
+
+# Media & Zips
+*.mp4
+*.zip
+*.tar.gz
+*.bak
+
+# Environment & Sensitive Tokens (Jika ada .env lokal)
+.env
+.env.local
