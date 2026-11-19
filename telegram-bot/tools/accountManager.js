@@ -1,7 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const http = require("http");
-const { execSync } = require("child_process");
+const { execSync, execFileSync } = require("child_process");
 const { Markup } = require("telegraf");
 const { escapeHtml } = require("./systemMonitor");
 
@@ -50,27 +50,79 @@ function listAccounts() {
 
     try {
         const files = fs.readdirSync(ACCOUNTS_DIR).filter(f => f.endsWith(".json"));
-        const accounts = [];
+        const rawAccounts = [];
 
-        files.forEach((file, index) => {
+        files.forEach((file) => {
             const filePath = path.join(ACCOUNTS_DIR, file);
             try {
+                const stat = fs.statSync(filePath);
                 const data = JSON.parse(fs.readFileSync(filePath, "utf-8"));
-                const email = data.id_token_email || file.replace(".json", "");
+                const email = (data.id_token_email || file.replace(".json", "")).trim();
                 const name = file.replace(".json", "");
-                const isActive = activeEmail && (activeEmail.toLowerCase() === email.toLowerCase());
+                const isActive = Boolean(activeEmail && (activeEmail.toLowerCase() === email.toLowerCase()));
 
-                accounts.push({
-                    index: index + 1,
+                rawAccounts.push({
                     name,
                     email,
                     maskedEmail: maskEmail(email),
                     file,
                     filePath,
-                    isActive: Boolean(isActive)
+                    isActive,
+                    mtimeMs: stat.mtimeMs
                 });
             } catch (err) {}
         });
+
+        // Pass / lewati akun duplikat (akun sama beda nama berdasarkan email token)
+        const emailMap = new Map();
+        const activeAccName = (currentActiveAccountName || "").toLowerCase();
+
+        for (const acc of rawAccounts) {
+            const key = acc.email.toLowerCase();
+            if (!emailMap.has(key)) {
+                emailMap.set(key, acc);
+                continue;
+            }
+
+            const existing = emailMap.get(key);
+
+            // Prioritaskan akun yang nama profilnya persis dengan akun aktif saat ini
+            if (activeAccName) {
+                if (acc.name.toLowerCase() === activeAccName && existing.name.toLowerCase() !== activeAccName) {
+                    emailMap.set(key, acc);
+                    continue;
+                }
+                if (existing.name.toLowerCase() === activeAccName && acc.name.toLowerCase() !== activeAccName) {
+                    continue;
+                }
+            }
+
+            // Prioritaskan nama yang ramah pengguna (bukan auto-generated 'akun_...')
+            const accIsAuto = /^akun_\d+$/i.test(acc.name);
+            const extIsAuto = /^akun_\d+$/i.test(existing.name);
+            if (!accIsAuto && extIsAuto) {
+                emailMap.set(key, acc);
+                continue;
+            }
+            if (accIsAuto && !extIsAuto) {
+                continue;
+            }
+
+            // Jika sama-sama kustom, pertahankan nama yang lebih pendek/bersih atau yang sudah ada
+            if (acc.name.length < existing.name.length) {
+                emailMap.set(key, acc);
+            }
+        }
+
+        const accounts = Array.from(emailMap.values()).map((acc, idx) => ({
+            index: idx + 1,
+            name: acc.name,
+            email: acc.email,
+            maskedEmail: acc.maskedEmail,
+            file: acc.file,
+            filePath: acc.filePath,
+            isActive: acc.isActive
+        }));
 
         return { accounts, activeEmail, activeMaskedEmail: maskEmail(activeEmail) };
     } catch (e) {
@@ -166,6 +218,25 @@ function ensureAccountProfile(accountName) {
     };
 }
 
+/**
+ * Sinkronkan token OAuth aktif ke VPS 2 Worker agar akun & daftar model selalu selaras.
+ */
+function syncTokenToVps2(localTokenPath = ACTIVE_TOKEN_PATH) {
+    try {
+        if (!fs.existsSync(localTokenPath)) return false;
+        execFileSync("scp", [
+            "-p", "-q",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=5",
+            localTokenPath,
+            "vps2:/root/.gemini/antigravity-cli/antigravity-oauth-token"
+        ], { timeout: 8000, stdio: "ignore" });
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
 function syncProfileTokenBack(accountName) {
     try {
         const cleanName = String(accountName || "default").replace(/[^a-zA-Z0-9_-]/g, "_").toLowerCase();
@@ -177,6 +248,7 @@ function syncProfileTokenBack(accountName) {
             if (currentActiveAccountName === cleanName) {
                 fs.copyFileSync(profileToken, ACTIVE_TOKEN_PATH);
                 try { fs.chmodSync(ACTIVE_TOKEN_PATH, 0o600); } catch (_) {}
+                syncTokenToVps2(ACTIVE_TOKEN_PATH);
             }
         }
     } catch (_) {}
@@ -199,6 +271,22 @@ function switchAccount(target, chatId = null) {
     }
 
     if (!selected) {
+        // Fallback jika target adalah nama file yang dilewati karena duplikat
+        const directFile = path.join(ACCOUNTS_DIR, `${t}.json`);
+        if (fs.existsSync(directFile)) {
+            try {
+                const data = JSON.parse(fs.readFileSync(directFile, "utf-8"));
+                const email = (data.id_token_email || t).toLowerCase();
+                selected = accounts.find(a => a.email.toLowerCase() === email) || {
+                    name: t,
+                    email: data.id_token_email || t,
+                    filePath: directFile
+                };
+            } catch (_) {}
+        }
+    }
+
+    if (!selected) {
         return { success: false, error: `Akun "${target}" tidak ditemukan.` };
     }
 
@@ -214,6 +302,25 @@ function switchAccount(target, chatId = null) {
         // Update fallback global token tanpa mengganggu proses lain
         fs.copyFileSync(selected.filePath, ACTIVE_TOKEN_PATH);
         try { fs.chmodSync(ACTIVE_TOKEN_PATH, 0o600); } catch (_) {}
+        syncTokenToVps2(ACTIVE_TOKEN_PATH);
+
+        // Sinkronisasi & validasi active model agar kompatibel dengan akun baru
+        try {
+            const configPath = path.join(__dirname, "../model_config.json");
+            if (fs.existsSync(configPath)) {
+                const saved = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+                const currentModel = saved?.activeModel || "";
+                const supported = getAvailableModels(selected.name);
+                const isSupported = supported.some(m => m.id === currentModel);
+                if (!isSupported && supported.length > 0) {
+                    const fallback = supported.find(m => m.id === "gemini-3.8-flash-high")?.id ||
+                                     supported.find(m => m.id === "gemini-3.8-flash-medium")?.id ||
+                                     supported[0]?.id || "gemini-3.8-flash-medium";
+                    fs.writeFileSync(configPath, JSON.stringify({ activeModel: fallback }, null, 2));
+                }
+            }
+        } catch (_) {}
+
         return { success: true, account: selected };
     } catch (e) {
         return { success: false, error: `Gagal switch akun: ${e.message}` };
@@ -226,14 +333,25 @@ function autoSwitchNext() {
         return { switched: false, reason: "Hanya ada 1 akun terdaftar, tidak bisa auto-switch." };
     }
 
-    const currentIndex = accounts.findIndex(a => a.isActive);
-    let nextIndex = 0;
-    if (currentIndex !== -1) {
-        nextIndex = (currentIndex + 1) % accounts.length;
+    const normalizedActive = (activeEmail || "").toLowerCase();
+    const currentIndex = accounts.findIndex(a => a.isActive || (normalizedActive && a.email.toLowerCase() === normalizedActive));
+
+    // Cari akun berikutnya yang memiliki email berbeda (pass akun duplikat)
+    let nextAccount = null;
+    for (let i = 1; i <= accounts.length; i++) {
+        const candidateIndex = (currentIndex + i) % accounts.length;
+        const candidate = accounts[candidateIndex];
+        if (candidate && (!normalizedActive || candidate.email.toLowerCase() !== normalizedActive)) {
+            nextAccount = candidate;
+            break;
+        }
     }
 
-    const nextAccount = accounts[nextIndex];
-    const res = switchAccount(nextAccount.index);
+    if (!nextAccount) {
+        return { switched: false, reason: "Tidak ada akun alternatif lain yang berbeda." };
+    }
+
+    const res = switchAccount(nextAccount.name);
     if (res.success) {
         return {
             switched: true,
@@ -349,6 +467,22 @@ function deleteAccount(target) {
             a.name.toLowerCase() === t || 
             a.email.toLowerCase().includes(t)
         );
+    }
+
+    if (!selected) {
+        // Fallback jika target adalah nama file yang dilewati karena duplikat
+        const directFile = path.join(ACCOUNTS_DIR, `${t}.json`);
+        if (fs.existsSync(directFile)) {
+            try {
+                const data = JSON.parse(fs.readFileSync(directFile, "utf-8"));
+                const email = (data.id_token_email || t).toLowerCase();
+                selected = accounts.find(a => a.email.toLowerCase() === email) || {
+                    name: t,
+                    email: data.id_token_email || t,
+                    filePath: directFile
+                };
+            } catch (_) {}
+        }
     }
 
     if (!selected) {
@@ -736,6 +870,12 @@ function renderSwitchMessage() {
     });
     if (currentRow.length > 0) rows.push(currentRow);
 
+    // Tombol Navigasi Cepat ke Model AI & Menu Utama
+    rows.push([
+        Markup.button.callback("Model AI", "btn_open_model"),
+        Markup.button.callback("« Menu Utama", "btn_open_menu")
+    ]);
+
     return {
         text,
         keyboard: Markup.inlineKeyboard(rows)
@@ -758,6 +898,7 @@ module.exports = {
     setAccountForChat,
     ensureAccountProfile,
     syncProfileTokenBack,
+    syncTokenToVps2,
     getQuotaSummary,
     getAvailableModels,
     renderSwitchMessage,

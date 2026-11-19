@@ -39,6 +39,16 @@ const {
 const { markdownToTelegramHtml } = require("./tools/telegramFormatter");
 const { handleDns, handlePing } = require("./tools/webTools");
 const { handleNineRouterCommand } = require("./tools/nineRouter");
+const {
+    scanPendingProjects,
+    registerPendingProject,
+    removePendingProject,
+    renderPendingMessage,
+    savePendingSession,
+    getPendingSession,
+    pushPendingProject
+} = require("./tools/pendingManager");
+const { processTourl, startCdnCleanupJob } = require("./tools/cdnUploader");
 
 // Agen HTTPS forced IPv4 agar tidak hang/timeout akibat IPv6 unreachable
 const agent = new https.Agent({ family: 4, keepAlive: true });
@@ -47,8 +57,8 @@ const bot = new Telegraf(config.botToken, {
     handlerTimeout: Infinity
 });
 
-// Global state untuk melacak tugas agen yang sedang berjalan
-let activeAgentTask = null;
+// Global state untuk melacak tugas agen & obrolan yang sedang berjalan (Multi-Task Map)
+const activeAgentTasks = new Map(); // taskId -> taskHandle
 
 // ==========================================
 // 1. GLOBAL ERROR HANDLER
@@ -78,7 +88,8 @@ bot.use(async (ctx, next) => {
 // ==========================================
 // 3. HELPER: INDIKATOR MENGETIK KONTINU (TYPING) & SESI CHAT
 // ==========================================
-const chatSessions = new Map(); // chatId -> { conversationId, lastActive }
+const chatSessions = new Map(); // chatId -> { conversationId, lastActive } (VPS 1 Fast Chat)
+const agentSessions = new Map(); // chatId -> { conversationId, lastActive } (VPS 2 Heavy Worker)
 
 function startContinuousTyping(telegram, chatId) {
     let active = true;
@@ -99,14 +110,53 @@ function startContinuousTyping(telegram, chatId) {
 // ==========================================
 const removeKeyboard = Markup.removeKeyboard();
 
-const statusInlineKeyboard = Markup.inlineKeyboard([
+const mainMenuKeyboard = Markup.inlineKeyboard([
     [
-        Markup.button.callback("Refresh Status", "btn_status"),
-        Markup.button.callback("Ke PM2", "btn_switch_pm2")
+        Markup.button.callback("Model AI", "btn_open_model"),
+        Markup.button.callback("Switch Akun", "btn_open_switch")
     ],
     [
-        Markup.button.callback("Bersihkan Cache RAM", "quick_clean_cache"),
-        Markup.button.callback("Folder VPS", "btn_repos")
+        Markup.button.callback("Status VPS", "btn_switch_status"),
+        Markup.button.callback("Proses PM2", "btn_switch_pm2")
+    ],
+    [
+        Markup.button.callback("Folder VPS", "btn_repos"),
+        Markup.button.callback("Bersihkan Cache RAM", "quick_clean_cache")
+    ]
+]);
+
+function getMainMenuContent() {
+    const activeModel = getActiveModel();
+    const activeAcc = getActiveAccountName();
+    const text = (
+        `<b>MENU KONTROL AGENCY VPS</b>\n\n` +
+        `<blockquote>` +
+        `Model AI Aktif : <code>${escapeHtml(activeModel)}</code>\n` +
+        `Akun AGY Aktif : <code>${escapeHtml(activeAcc)}</code>` +
+        `</blockquote>\n\n` +
+        `• Tekan <b>Model AI</b> untuk langsung memilih & mengganti engine AI\n` +
+        `• Tekan <b>Switch Akun</b> untuk beralih profil akun AGY\n` +
+        `• Tekan <b>Status VPS / PM2</b> untuk memantau performa sistem\n\n` +
+        `Pilih tombol navigasi di bawah:`
+    );
+    return { text, keyboard: mainMenuKeyboard };
+}
+
+const statusInlineKeyboard = Markup.inlineKeyboard([
+    [
+        Markup.button.callback("📸 Canvas Report (Dual-VPS)", "btn_canvas_report"),
+        Markup.button.callback("Refresh Status", "btn_status")
+    ],
+    [
+        Markup.button.callback("Ke PM2", "btn_switch_pm2"),
+        Markup.button.callback("Bersihkan Cache", "quick_clean_cache")
+    ],
+    [
+        Markup.button.callback("Folder VPS", "btn_repos"),
+        Markup.button.callback("Model AI", "btn_open_model")
+    ],
+    [
+        Markup.button.callback("« Menu Utama", "btn_open_menu")
     ]
 ]);
 
@@ -118,6 +168,10 @@ const pm2InlineKeyboard = Markup.inlineKeyboard([
     [
         Markup.button.callback("$ pm2 status", "quick_sh_pm2"),
         Markup.button.callback("Log tg-bot", "quick_log_tgbot")
+    ],
+    [
+        Markup.button.callback("Model AI", "btn_open_model"),
+        Markup.button.callback("« Menu Utama", "btn_open_menu")
     ]
 ]);
 
@@ -158,21 +212,26 @@ const repoInlineKeyboard = Markup.inlineKeyboard([
     ]
 ]);
 
-function makeCancelKeyboard() {
+function makeCancelKeyboard(taskId = null) {
+    const cbData = taskId ? `cancel_task:${taskId}` : "cancel_active_task";
     return Markup.inlineKeyboard([
-        [Markup.button.callback("Batalkan Tugas", "cancel_active_task")]
+        [Markup.button.callback("Batalkan Tugas", cbData)]
     ]);
 }
 
 const welcomeMessage = (
     `<b>Agency DevOps Assistant</b>\n\n` +
     `Perintah & Akses Cepat:\n` +
-    `• <code>.agen &lt;tugas&gt;</code> : Eksekusi tugas coding & DevOps otonom\n` +
+    `• <code>.agen &lt;tugas&gt;</code> : Eksekusi tugas coding & DevOps otonom (paralel)\n` +
     `• <code>.ai &lt;pertanyaan&gt;</code> : Tanya jawab teknis cepat\n` +
+    `• <code>.tasks</code> / <code>/tasks</code> : Pantau tugas & proyek yang sedang berjalan\n` +
+    `• <code>/pending &lt;project&gt; | &lt;deskripsi&gt;</code> : Input catatan project sebelum push\n` +
+    `• <code>/pending list</code> : Daftar project belum push &amp; reply angka untuk push\n` +
+    `• <code>.tourl</code> (reply/caption foto) : Buat URL gambar CDN (auto-hapus 1h)\n` +
     `• <code>$ &lt;perintah&gt;</code> : Eksekusi perintah Linux shell VPS\n` +
     `• <code>.ping</code> / <code>.dns &lt;domain&gt;</code> : Utilitas jaringan & DNS\n` +
     `• <code>.9r &lt;subcommand&gt;</code> : Kontrol AI Gateway 9Router lokal\n` +
-    `• <code>/get &lt;path&gt;</code> : Ambil & unduh berkas VPS ke obrolan\n` +
+    `• <code>/get &lt;path&gt;</code> : Ambil &amp; unduh berkas VPS ke obrolan\n` +
     `• Kirim atau reply foto/dokumen untuk dianalisis oleh AI agen.\n` +
     `• Tekan tombol menu <b>[/]</b> di samping kiri kolom input untuk daftar perintah lengkap.`
 );
@@ -193,23 +252,11 @@ bot.command(["get", "file", "download"], (ctx) => {
 });
 
 bot.command("menu", (ctx) => {
-    ctx.reply(
-        `<b>Menu Perintah Agency</b>\n\n` +
-        `• <code>/status</code> : Status resource VPS (CPU, RAM, Disk)\n` +
-        `• <code>/pm2</code> : Monitor proses layanan PM2\n` +
-        `• <code>/sh &lt;cmd&gt;</code> : Eksekusi terminal shell\n` +
-        `• <code>/repo</code> : Daftar repositori & folder VPS\n` +
-        `• <code>/get &lt;path&gt;</code> : Ambil berkas dari VPS ke obrolan\n` +
-        `• <code>/model</code> : Ganti & pilih engine model AI\n` +
-        `• <code>/switch</code> : Manajemen akun Antigravity (AGY)\n` +
-        `• <code>/bersih</code> : Bersihkan cache RAM sistem VPS\n` +
-        `• <code>/batal</code> : Batalkan tugas agen berjalan\n\n` +
-        `<i>Pilih perintah cepat lewat tombol <b>[/]</b> di samping kiri kolom input.</i>`,
-        {
-            parse_mode: "HTML",
-            ...removeKeyboard
-        }
-    );
+    const { text, keyboard } = getMainMenuContent();
+    ctx.reply(text, {
+        parse_mode: "HTML",
+        ...keyboard
+    });
 });
 
 bot.command(["model", "models"], (ctx) => {
@@ -228,7 +275,7 @@ bot.command(["switch", "akun"], (ctx) => {
         const res = switchAccount(raw);
         if (res.success) {
             const accName = res.account?.name || (typeof res.account === "string" ? res.account : "berhasil");
-            const taskNotice = (activeAgentTask && activeAgentTask.isRunning)
+            const taskNotice = (activeAgentTasks.size > 0)
                 ? "\n\n<i>Catatan: Tugas agen yang sedang berjalan tetap menggunakan token saat ia dimulai. Akun baru ini akan aktif untuk tugas berikutnya atau setelah /batal.</i>"
                 : "";
             return ctx.reply(`Akun AGY aktif beralih ke: <b>${escapeHtml(accName)}</b>${taskNotice}`, { parse_mode: "HTML" });
@@ -236,7 +283,7 @@ bot.command(["switch", "akun"], (ctx) => {
         return ctx.reply(`Gagal beralih akun: ${escapeHtml(res.error || "Profil tidak ditemukan")}`);
     }
     const { text, keyboard } = renderSwitchMessage();
-    const taskNotice = (activeAgentTask && activeAgentTask.isRunning)
+    const taskNotice = (activeAgentTasks.size > 0)
         ? "\n\n<i>⚠️ Sedang ada tugas agen yang berjalan. Pergantian akun akan aktif untuk tugas berikutnya.</i>"
         : "";
     return ctx.reply(text + taskNotice, { parse_mode: "HTML", ...keyboard });
@@ -247,6 +294,26 @@ bot.command("status", (ctx) => {
         parse_mode: "HTML",
         ...statusInlineKeyboard
     });
+});
+
+bot.command(["canvas", "report", "vps2"], async (ctx) => {
+    const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
+    try {
+        const { execSync } = require("child_process");
+        execSync("/home/rdev/.local/bin/generate-system-report", { timeout: 15000 });
+        stopTyping();
+        await ctx.replyWithPhoto(
+            { source: "/tmp/system_report.png" },
+            {
+                caption: "<b>Laporan Visual Kanvas Multi-VPS:</b>\n• VPS-1 (Gateway) & VPS-2 (Compute Node)\n• Status Kuota AI & Layanan PM2",
+                parse_mode: "HTML",
+                ...statusInlineKeyboard
+            }
+        );
+    } catch (e) {
+        stopTyping();
+        ctx.reply("Gagal menghasilkan canvas report: " + escapeHtml(e.message));
+    }
 });
 
 bot.command("pm2", (ctx) => {
@@ -263,6 +330,128 @@ bot.command("repo", (ctx) => {
     });
 });
 
+async function sendPendingList(ctx) {
+    const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
+    const items = scanPendingProjects(config.defaultCwd || "/home/rdev");
+    stopTyping();
+    const msgText = renderPendingMessage(items);
+    const sent = await ctx.reply(msgText, { parse_mode: "HTML" });
+    if (items.length > 0 && sent && sent.message_id) {
+        savePendingSession(ctx.chat.id, sent.message_id, items);
+    }
+}
+
+async function handlePendingCommand(ctx, rawArg = "") {
+    const arg = (rawArg || "").trim();
+    if (!arg) {
+        return ctx.reply(
+            `<b>Manajemen Pending Push (/pending)</b>\n\n` +
+            `• Input / update deskripsi project:\n` +
+            `  <code>/pending &lt;nama_project&gt; | &lt;deskripsi perubahan&gt;</code>\n` +
+            `• Lihat daftar project belum push:\n` +
+            `  <code>/pending list</code>\n` +
+            `• Hapus catatan manual:\n` +
+            `  <code>/pending hapus &lt;nama_project&gt;</code>`,
+            {
+                parse_mode: "HTML",
+                ...Markup.inlineKeyboard([
+                    [Markup.button.callback("Lihat Daftar Pending (/pending list)", "btn_pending_list")]
+                ])
+            }
+        );
+    }
+
+    if (/^(list|ls|daftar|all)$/i.test(arg)) {
+        return sendPendingList(ctx);
+    }
+
+    const delMatch = arg.match(/^(?:del|delete|hapus|rm)\s+(.+)$/i);
+    if (delMatch) {
+        const res = removePendingProject(delMatch[1]);
+        if (res.ok) {
+            return ctx.reply(`Catatan pending untuk <b>${escapeHtml(res.name)}</b> dihapus.`, { parse_mode: "HTML" });
+        }
+        return ctx.reply(res.error, { parse_mode: "HTML" });
+    }
+
+    const res = registerPendingProject(arg, config.defaultCwd || "/home/rdev");
+    if (!res.ok) {
+        return ctx.reply(res.error, { parse_mode: "HTML" });
+    }
+    return ctx.reply(
+        `Tersimpan ke daftar pending:\n` +
+        `• Project: <b>${escapeHtml(res.name)}</b>\n` +
+        `• Perubahan: ${escapeHtml(res.description)}\n\n` +
+        `<i>Ketik <code>/pending list</code> untuk melihat seluruh antrean push.</i>`,
+        {
+            parse_mode: "HTML",
+            ...Markup.inlineKeyboard([
+                [Markup.button.callback("Lihat Daftar Pending", "btn_pending_list")]
+            ])
+        }
+    );
+}
+
+function renderActiveTasksMessage() {
+    if (!activeAgentTasks || activeAgentTasks.size === 0) {
+        return "Tidak ada tugas agen atau proyek yang sedang berjalan saat ini.";
+    }
+    const lines = ["<b>DAFTAR PEKERJAAN / PROJEK AKTIF:</b>\n"];
+    let idx = 1;
+    for (const [, t] of activeAgentTasks.entries()) {
+        const elapsed = t.startTime ? Math.floor((Date.now() - t.startTime) / 1000) : 0;
+        const promptSnippet = t.prompt ? escapeHtml(t.prompt.substring(0, 80)) : "(obrolan AI)";
+        const label = t.type === "fast_ai" ? "Fast AI" : "Agent Task";
+        lines.push(`<b>${idx}. [${label}]</b> (${elapsed}s)\n<code>${promptSnippet}${t.prompt && t.prompt.length > 80 ? "..." : ""}</code>`);
+        idx++;
+    }
+    lines.push("\n<i>Ketik <code>/batal</code> untuk membatalkan seluruh tugas aktif.</i>");
+    return lines.join("\n");
+}
+
+function handleTourlMessage(ctx) {
+    const replyMsg = ctx.message?.reply_to_message;
+    if (replyMsg) {
+        if (replyMsg.photo && replyMsg.photo.length > 0) {
+            const photo = replyMsg.photo[replyMsg.photo.length - 1];
+            return processTourl(ctx, photo.file_id, "jpg");
+        }
+        if (replyMsg.document) {
+            const doc = replyMsg.document;
+            const mime = (doc.mime_type || "").toLowerCase();
+            const fileName = (doc.file_name || "").toLowerCase();
+            const isImage = mime.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(fileName);
+            if (isImage) {
+                const ext = path.extname(fileName).replace(".", "") || "jpg";
+                return processTourl(ctx, doc.file_id, ext);
+            }
+            return ctx.reply("⚠️ Berkas yang dibalas bukan gambar. Fitur .tourl saat ini khusus untuk gambar (JPG, PNG, WEBP, GIF).", { reply_to_message_id: ctx.message.message_id });
+        }
+        return ctx.reply("⚠️ Pesan yang dibalas bukan gambar. Silakan balas foto atau kirim foto dengan caption <code>.tourl</code>.", { parse_mode: "HTML", reply_to_message_id: ctx.message.message_id });
+    }
+    return ctx.reply(
+        `<b>PANDUAN FITUR .TOURL (CDN 1 JAM)</b>\n\n` +
+        `Cara menggunakan:\n` +
+        `• Kirim foto/gambar langsung dengan caption <code>.tourl</code>\n` +
+        `• Atau balas (reply) foto/gambar di chat dengan mengetik <code>.tourl</code>\n\n` +
+        `<i>Tautan publik akan otomatis dibuat di CDN VPS 2 dan kedaluwarsa setelah 1 jam.</i>`,
+        { parse_mode: "HTML", reply_to_message_id: ctx.message?.message_id }
+    );
+}
+
+bot.command("pending", (ctx) => {
+    const rawArg = ctx.message.text.replace(/^\/pending\s*/i, "").trim();
+    return handlePendingCommand(ctx, rawArg);
+});
+
+bot.command(["tasks", "projects", "projek", "tugas", "aktif"], (ctx) => {
+    return ctx.reply(renderActiveTasksMessage(), { parse_mode: "HTML" });
+});
+
+bot.command(["tourl", "url"], (ctx) => {
+    return handleTourlMessage(ctx);
+});
+
 bot.command("bersih", (ctx) => {
     const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
     const report = cleanSystemCache();
@@ -273,17 +462,126 @@ bot.command("bersih", (ctx) => {
     });
 });
 
-bot.command("batal", async (ctx) => {
-    if (activeAgentTask && activeAgentTask.isRunning) {
-        activeAgentTask.cancel();
-        return ctx.reply("Tugas agen yang sedang berjalan berhasil dihentikan.");
+/**
+ * Handler terpusat untuk membatalkan tugas agen atau obrolan AI yang sedang berjalan
+ */
+async function handleCancelTask(ctx = null, source = "command", targetTaskId = null) {
+    let wasRunning = false;
+    let taskType = "agen";
+
+    if (targetTaskId && activeAgentTasks.has(targetTaskId)) {
+        wasRunning = true;
+        const task = activeAgentTasks.get(targetTaskId);
+        taskType = task.type || "agen";
+        task.isCancelled = true;
+        task.isRunning = false;
+
+        if (typeof task.cancel === "function") {
+            try {
+                task.cancel();
+            } catch (cErr) {
+                console.error("[CANCEL TASK ERR]", cErr);
+            }
+        }
+
+        if (task.statusMsg && task.chatId) {
+            try {
+                await bot.telegram.editMessageText(
+                    task.chatId,
+                    task.statusMsg.message_id,
+                    undefined,
+                    "🛑 <b>Tugas agen dibatalkan oleh Tuan Rahmat.</b>",
+                    { parse_mode: "HTML" }
+                );
+            } catch (_) {}
+        }
+        activeAgentTasks.delete(targetTaskId);
+    } else if (activeAgentTasks.size > 0) {
+        wasRunning = true;
+        for (const [, task] of activeAgentTasks.entries()) {
+            taskType = task.type || "agen";
+            task.isCancelled = true;
+            task.isRunning = false;
+
+            if (typeof task.cancel === "function") {
+                try {
+                    task.cancel();
+                } catch (cErr) {
+                    console.error("[CANCEL TASK ERR]", cErr);
+                }
+            }
+
+            if (task.statusMsg && task.chatId) {
+                try {
+                    await bot.telegram.editMessageText(
+                        task.chatId,
+                        task.statusMsg.message_id,
+                        undefined,
+                        "🛑 <b>Tugas agen dibatalkan oleh Tuan Rahmat.</b>",
+                        { parse_mode: "HTML" }
+                    );
+                } catch (_) {}
+            }
+        }
+        activeAgentTasks.clear();
     }
-    return ctx.reply("Saat ini tidak ada tugas agen yang sedang berjalan.");
+
+    // Safeguard: bersihkan proses child langsung hanya saat cancel global (bukan per-task)
+    let cleanedPids = 0;
+    if (!targetTaskId) {
+        try {
+            const { execSync } = require("child_process");
+            const out = execSync(`pgrep -P ${process.pid}`, { encoding: "utf8" }).trim();
+            if (out) {
+                const pids = out.split(/\s+/).filter(Boolean);
+                for (const p of pids) {
+                    const pidNum = parseInt(p, 10);
+                    if (!isNaN(pidNum) && pidNum > 0) {
+                        try { process.kill(-pidNum, "SIGKILL"); cleanedPids++; } catch (_) {
+                            try { process.kill(pidNum, "SIGKILL"); cleanedPids++; } catch (_) {}
+                        }
+                    }
+                }
+            }
+        } catch (_) {}
+    }
+
+    if (!ctx) return wasRunning;
+
+    const typeLabel = taskType === "fast_ai" ? "obrolan AI" : "agen";
+
+    if (wasRunning || cleanedPids > 0) {
+        const cancelMsg = `🛑 <b>Tugas ${typeLabel} yang sedang berjalan berhasil dihentikan.</b>`;
+        if (source === "callback") {
+            try {
+                await ctx.editMessageText(cancelMsg, { parse_mode: "HTML" });
+            } catch (_) {
+                await ctx.reply(cancelMsg, { parse_mode: "HTML" });
+            }
+        } else {
+            await ctx.reply(cancelMsg, { parse_mode: "HTML", reply_to_message_id: ctx.message?.message_id });
+        }
+    } else {
+        const noTaskMsg = "Saat ini tidak ada tugas agen atau AI yang sedang berjalan.";
+        if (source === "callback") {
+            await ctx.answerCbQuery(noTaskMsg).catch(() => {});
+            await ctx.reply(noTaskMsg);
+        } else {
+            await ctx.reply(noTaskMsg, { reply_to_message_id: ctx.message?.message_id });
+        }
+    }
+
+    return wasRunning;
+}
+
+bot.command(["batal", "cancel", "stop", "abort"], async (ctx) => {
+    await handleCancelTask(ctx, "command");
 });
 
 bot.command(["reset", "new"], (ctx) => {
     chatSessions.delete(ctx.chat.id);
-    ctx.reply("Sesi percakapan obrolan berhasil di-reset. Pertanyaan berikutnya akan membuka sesi baru.", { parse_mode: "HTML" });
+    agentSessions.delete(ctx.chat.id);
+    ctx.reply("Sesi percakapan obrolan (VPS 1) dan sesi agen (VPS 2) berhasil di-reset. Pertanyaan berikutnya akan membuka sesi baru.", { parse_mode: "HTML" });
 });
 
 bot.command("sh", (ctx) => {
@@ -378,6 +676,27 @@ bot.hears(["Panduan", "❓ Panduan"], (ctx) => {
 // ==========================================
 // 7. INLINE BUTTON CALLBACKS
 // ==========================================
+bot.action("btn_canvas_report", async (ctx) => {
+    await ctx.answerCbQuery("Menyiapkan Canvas Report Dual-VPS...").catch(() => {});
+    const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
+    try {
+        const { execSync } = require("child_process");
+        execSync("/home/rdev/.local/bin/generate-system-report", { timeout: 15000 });
+        stopTyping();
+        await ctx.replyWithPhoto(
+            { source: "/tmp/system_report.png" },
+            {
+                caption: "<b>Laporan Visual Kanvas Multi-VPS:</b>\n• VPS-1 (Gateway) & VPS-2 (Compute Node)\n• Status Kuota AI & Layanan PM2",
+                parse_mode: "HTML",
+                ...statusInlineKeyboard
+            }
+        );
+    } catch (e) {
+        stopTyping();
+        ctx.reply("Gagal menghasilkan canvas report: " + escapeHtml(e.message));
+    }
+});
+
 bot.action("btn_status", async (ctx) => {
     await ctx.answerCbQuery("Memperbarui status VPS...").catch(() => {});
     try {
@@ -420,6 +739,54 @@ bot.action("btn_switch_status", async (ctx) => {
             ...statusInlineKeyboard
         });
     } catch (_) {}
+});
+
+bot.action("btn_open_menu", async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, keyboard } = getMainMenuContent();
+    try {
+        await ctx.editMessageText(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    } catch (_) {
+        ctx.reply(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    }
+});
+
+bot.action("btn_open_model", async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, keyboard } = renderModelMessage();
+    try {
+        await ctx.editMessageText(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    } catch (_) {
+        ctx.reply(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    }
+});
+
+bot.action("btn_open_switch", async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const { text, keyboard } = renderSwitchMessage();
+    try {
+        await ctx.editMessageText(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    } catch (_) {
+        ctx.reply(text, {
+            parse_mode: "HTML",
+            ...keyboard
+        });
+    }
 });
 
 bot.action("btn_repos", async (ctx) => {
@@ -524,14 +891,18 @@ bot.action("quick_agen_logs", async (ctx) => {
 // Pembatalan Tugas Aktif
 bot.action("cancel_active_task", async (ctx) => {
     await ctx.answerCbQuery("Membatalkan tugas...").catch(() => {});
-    if (activeAgentTask && activeAgentTask.isRunning) {
-        activeAgentTask.cancel();
-        try {
-            await ctx.editMessageText("Tugas agen dibatalkan oleh Tuan Rahmat.", { parse_mode: "HTML" });
-        } catch (_) {}
-    } else {
-        ctx.reply("Tugas sudah selesai atau tidak ada yang aktif.");
-    }
+    await handleCancelTask(ctx, "callback");
+});
+
+bot.action(/^cancel_task:(.+)$/, async (ctx) => {
+    const targetTaskId = ctx.match[1];
+    await ctx.answerCbQuery("Membatalkan tugas...").catch(() => {});
+    await handleCancelTask(ctx, "callback", targetTaskId);
+});
+
+bot.action("btn_pending_list", async (ctx) => {
+    await ctx.answerCbQuery("Memuat daftar pending...").catch(() => {});
+    await sendPendingList(ctx);
 });
 
 // Aksi Interaktif Menu Model: Pilih Rumpun / Kategori
@@ -575,7 +946,7 @@ bot.action(/^switch_acc:(.+)$/, async (ctx) => {
         await ctx.answerCbQuery(`Gagal switch: ${res.error || "Unknown"}`).catch(() => {});
     }
     const { text, keyboard } = renderSwitchMessage();
-    const taskNotice = (activeAgentTask && activeAgentTask.isRunning)
+    const taskNotice = (activeAgentTasks.size > 0)
         ? "\n\n<i>⚠️ Sedang ada tugas agen yang berjalan. Pergantian akun akan aktif untuk tugas berikutnya.</i>"
         : "";
     try {
@@ -639,13 +1010,11 @@ async function runAgentFlow(ctx, taskPrompt) {
     const chatId = ctx.chat.id;
     const targetMsgId = ctx.message?.message_id;
 
-    if (activeAgentTask && activeAgentTask.isRunning) {
-        return ctx.reply(
-            "⚠️ <b>Ada tugas agen yang sedang berjalan saat ini.</b>\n\n" +
-            "Silakan tunggu hingga tugas selesai, atau ketik <code>/batal</code> (atau tekan tombol Batalkan) untuk menghentikannya sebelum memulai tugas baru.",
-            { parse_mode: "HTML", reply_to_message_id: targetMsgId }
-        );
-    }
+    // Multi-task parallel execution: tidak memblokir saat ada tugas berjalan
+    const taskId = `task_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const runningAgentCount = Array.from(activeAgentTasks.values()).filter((t) => t.type === "agen").length;
+    const taskIndex = runningAgentCount + 1;
+    const taskLabel = runningAgentCount > 0 ? `[Agent Task #${taskIndex}]` : `[Agent Task]`;
 
     const startTime = Date.now();
     const steps = [];
@@ -654,23 +1023,40 @@ async function runAgentFlow(ctx, taskPrompt) {
     let pendingEditTimer = null;
     let isTaskFinished = false;
 
-    const existingSession = chatSessions.get(chatId);
-    const isResuming = Boolean(existingSession && existingSession.conversationId);
-    const conversationId = existingSession?.conversationId || null;
+    const existingSession = agentSessions.get(chatId);
+    const isResuming = Boolean(existingSession && existingSession.conversationId && runningAgentCount === 0);
+    const conversationId = isResuming ? (existingSession?.conversationId || null) : null;
 
     // 1. Jalankan indikator mengetik kontinu di header obrolan Telegram
     const stopTyping = startContinuousTyping(ctx.telegram, chatId);
 
+    // Objek pelacak tugas
+    const currentTaskHandle = {
+        id: taskId,
+        type: "agen",
+        chatId,
+        targetMsgId,
+        statusMsg: null,
+        isRunning: true,
+        isCancelled: false,
+        prompt: taskPrompt,
+        startTime,
+        stopTyping,
+        cancel: () => {}
+    };
+    activeAgentTasks.set(taskId, currentTaskHandle);
+
     // 2. Kirim Bubble Status Awal (Format ramping & presisi)
     try {
         statusMsg = await ctx.reply(
-            `<b>[Agent Task]</b> <code>[00] Inisialisasi...</code> (0s)`,
+            `<b>${taskLabel}</b> <code>[00] Inisialisasi...</code> (0s)`,
             {
                 parse_mode: "HTML",
                 reply_to_message_id: targetMsgId,
-                ...makeCancelKeyboard()
+                ...makeCancelKeyboard(taskId)
             }
         );
+        currentTaskHandle.statusMsg = statusMsg;
     } catch (initErr) {
         console.error("Gagal mengirim status awal:", initErr.message);
     }
@@ -683,7 +1069,7 @@ async function runAgentFlow(ctx, taskPrompt) {
         const currentStep = steps[steps.length - 1] || "Memproses...";
 
         const bubbleHtml =
-            `<b>[Agent Task]</b> <code>${escapeHtml(currentStep)}</code> (${elapsedSec}s)`;
+            `<b>${taskLabel}</b> <code>${escapeHtml(currentStep)}</code> (${elapsedSec}s)`;
 
         try {
             await ctx.telegram.editMessageText(
@@ -693,7 +1079,7 @@ async function runAgentFlow(ctx, taskPrompt) {
                 bubbleHtml,
                 {
                     parse_mode: "HTML",
-                    ...makeCancelKeyboard()
+                    ...makeCancelKeyboard(taskId)
                 }
             );
         } catch (editErr) {
@@ -714,33 +1100,37 @@ async function runAgentFlow(ctx, taskPrompt) {
         }
     };
 
-    // Objek pelacak tugas
-    const currentTaskHandle = {
-        isRunning: true,
-        cancel: () => {}
-    };
-    activeAgentTask = currentTaskHandle;
-
     try {
         const taskRunner = runAgyTask(taskPrompt, {
             effort: "medium",
+            remote: true,
             timeoutMs: 120 * 60 * 1000,
             conversationId,
             isResuming,
             onStep,
             onChild: (child) => {
-                currentTaskHandle.cancel = () => {
-                    currentTaskHandle.isRunning = false;
-                    try { child.kill("SIGTERM"); } catch (_) {}
-                    setTimeout(() => { try { child.kill("SIGKILL"); } catch (_) {} }, 1500);
-                };
+                currentTaskHandle.child = child;
             }
         });
+
+        currentTaskHandle.taskRunner = taskRunner;
+        currentTaskHandle.cancel = () => {
+            currentTaskHandle.isRunning = false;
+            currentTaskHandle.isCancelled = true;
+            isTaskFinished = true;
+            if (pendingEditTimer) clearTimeout(pendingEditTimer);
+            stopTyping();
+            taskRunner.cancel();
+        };
+
+        if (currentTaskHandle.isCancelled) {
+            taskRunner.cancel();
+        }
 
         const resultObj = await taskRunner;
         const result = (resultObj.text || String(resultObj)).trim();
         if (resultObj.conversationId) {
-            chatSessions.set(chatId, {
+            agentSessions.set(chatId, {
                 conversationId: resultObj.conversationId,
                 lastActive: Date.now()
             });
@@ -786,7 +1176,23 @@ async function runAgentFlow(ctx, taskPrompt) {
         if (pendingEditTimer) clearTimeout(pendingEditTimer);
         stopTyping();
         if (isResuming) {
-            chatSessions.delete(chatId);
+            agentSessions.delete(chatId);
+        }
+
+        const isCancelled = err.isCancelled || err.message === "TASK_CANCELLED_BY_USER" || currentTaskHandle.isCancelled;
+        if (isCancelled) {
+            if (statusMsg) {
+                try {
+                    await ctx.telegram.editMessageText(
+                        chatId,
+                        statusMsg.message_id,
+                        undefined,
+                        "🛑 <b>Tugas agen dibatalkan oleh Tuan Rahmat.</b>",
+                        { parse_mode: "HTML" }
+                    );
+                } catch (_) {}
+            }
+            return;
         }
 
         if (statusMsg) {
@@ -796,7 +1202,7 @@ async function runAgentFlow(ctx, taskPrompt) {
         }
         await ctx.reply(`Error tugas: ${err.message}`, { reply_to_message_id: targetMsgId });
     } finally {
-        activeAgentTask = null;
+        activeAgentTasks.delete(taskId);
     }
 }
 
@@ -807,9 +1213,55 @@ bot.on("text", async (ctx) => {
     const text = (ctx.message.text || "").trim();
     if (!text) return;
 
+    // 0. Intercept Pembatalan Tugas (.batal, /batal, batal, .cancel, stop, batalkan, dll.)
+    if (/^[\/\.]?(batal|batalkan|cancel|stop|abort)[!.]*$/i.test(text)) {
+        return handleCancelTask(ctx, "text");
+    }
+
+    // Intercept Monitoring Tugas & Projek Aktif (.tasks, /tasks, .projects, /projects, .projek, /projek, .tugas, /tugas)
+    if (/^[\/\.]?(tasks|projects|projek|tugas|aktif)$/i.test(text)) {
+        return ctx.reply(renderActiveTasksMessage(), { parse_mode: "HTML" });
+    }
+
+    // Intercept Fitur .tourl / /tourl sebelum media reply handler
+    if (/^[\/\.]?(tourl|url)\b/i.test(text)) {
+        return handleTourlMessage(ctx);
+    }
+
     // Intercept jika pesan teks ini me-reply Foto atau Dokumen
     const isMediaReply = await handleReplyToMedia(ctx, runAgentFlow);
     if (isMediaReply) return;
+
+    // Intercept Reply ke daftar /pending (balas dengan angka: 1, 2, dst.)
+    const replyToId = ctx.message?.reply_to_message?.message_id;
+    if (replyToId && /^\d+$/.test(text)) {
+        const session = getPendingSession(ctx.chat.id, replyToId);
+        if (session) {
+            const idx = parseInt(text, 10) - 1;
+            const target = session.items[idx];
+            if (!target) {
+                return ctx.reply(`Nomor <code>${escapeHtml(text)}</code> tidak ada di daftar pending (1–${session.items.length}).`, { parse_mode: "HTML" });
+            }
+            const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
+            const res = pushPendingProject(target);
+            stopTyping();
+            if (res.ok) {
+                return ctx.reply(
+                    `Berhasil push <b>${escapeHtml(target.name)}</b> [<code>${escapeHtml(target.branch)}</code> @ <code>${escapeHtml(res.hash)}</code>]\n<pre>${escapeHtml(res.details)}</pre>`,
+                    { parse_mode: "HTML" }
+                );
+            }
+            return ctx.reply(
+                `Gagal push <b>${escapeHtml(target.name)}</b>:\n<pre>${escapeHtml(res.error)}</pre>`,
+                { parse_mode: "HTML" }
+            );
+        }
+    }
+
+    if (/^[\/\.]pending(?:\s+.*)?$/i.test(text)) {
+        const rawArg = text.replace(/^[\/\.]pending\s*/i, "").trim();
+        return handlePendingCommand(ctx, rawArg);
+    }
 
     // Intercept Utilitas Ping & DNS
     if (text === ".ping" || text === "/ping" || text.toLowerCase() === "ping") {
@@ -834,6 +1286,18 @@ bot.on("text", async (ctx) => {
     ) {
         const filePath = text.replace(/^(\.get|\.file|kirim\s+file)\s+/i, "").trim();
         return sendFileToUser(ctx, filePath);
+    }
+
+    // Intercept Perintah Menu Utama (Bubble Chat Interaktif)
+    if (
+        text === "menu" ||
+        text === ".menu" ||
+        text === "/menu" ||
+        text.toLowerCase() === "menu" ||
+        text.toLowerCase() === "buka menu"
+    ) {
+        const { text: msgText, keyboard } = getMainMenuContent();
+        return ctx.reply(msgText, { parse_mode: "HTML", ...keyboard });
     }
 
     // Intercept Perintah Menu Model (Bubble Chat Interaktif)
@@ -866,7 +1330,7 @@ bot.on("text", async (ctx) => {
             const res = switchAccount(rawArg);
             if (res.success) {
                 const accName = res.account?.name || (typeof res.account === "string" ? res.account : "berhasil");
-                const taskNotice = (activeAgentTask && activeAgentTask.isRunning)
+                const taskNotice = (activeAgentTasks.size > 0)
                     ? "\n\n<i>Catatan: Tugas agen yang sedang berjalan tetap menggunakan token saat ia dimulai. Akun baru ini akan aktif untuk tugas berikutnya atau setelah /batal.</i>"
                     : "";
                 return ctx.reply(`Akun AGY aktif beralih ke: <b>${escapeHtml(accName)}</b>${taskNotice}`, { parse_mode: "HTML" });
@@ -874,7 +1338,7 @@ bot.on("text", async (ctx) => {
             return ctx.reply(`Gagal beralih akun: ${escapeHtml(res.error || "Profil tidak ditemukan")}`);
         }
         const { text: msgText, keyboard } = renderSwitchMessage();
-        const taskNotice = (activeAgentTask && activeAgentTask.isRunning)
+        const taskNotice = (activeAgentTasks.size > 0)
             ? "\n\n<i>⚠️ Sedang ada tugas agen yang berjalan. Pergantian akun akan aktif untuk tugas berikutnya.</i>"
             : "";
         return ctx.reply(msgText + taskNotice, { parse_mode: "HTML", ...keyboard });
@@ -903,6 +1367,25 @@ bot.on("text", async (ctx) => {
     }
 
     // B. Intercept Status & Monitoring Cepat
+    if (text === ".canvas" || text === ".report" || text === ".vps2") {
+        const stopTyping = startContinuousTyping(ctx.telegram, ctx.chat.id);
+        try {
+            const { execSync } = require("child_process");
+            execSync("/home/rdev/.local/bin/generate-system-report", { timeout: 15000 });
+            stopTyping();
+            return ctx.replyWithPhoto(
+                { source: "/tmp/system_report.png" },
+                {
+                    caption: "<b>Laporan Visual Kanvas Multi-VPS:</b>\n• VPS-1 (Gateway) & VPS-2 (Compute Node)\n• Status Kuota AI & Layanan PM2",
+                    parse_mode: "HTML",
+                    ...statusInlineKeyboard
+                }
+            );
+        } catch (e) {
+            stopTyping();
+            return ctx.reply("Gagal menghasilkan canvas report: " + escapeHtml(e.message));
+        }
+    }
     if (text === ".status" || text === ".top" || text === ".free" || text === ".df") {
         return ctx.reply(getSystemStatus(), { parse_mode: "HTML", ...statusInlineKeyboard });
     }
@@ -952,8 +1435,12 @@ bot.on("text", async (ctx) => {
         ? `${replyChainContext}\n\n[Instruksi/Pesan Baru]:\n${cleanPrompt}`
         : cleanPrompt;
 
+    // Jika pesan me-reply percakapan sebelumnya dan bukan command fast (.ai) eksplisit,
+    // eskalasikan ke mode agen agar task progress bubble tetap tampil secara interaktif.
+    const isReplyConversation = Boolean(replyChainContext && explicitCommand !== "ai");
+
     // D. Rute Mode Agen (Otonom, DevOps, Coding, Step Progress [01], Typing Kontinu)
-    if (route.mode === "agen") {
+    if (route.mode === "agen" || isReplyConversation) {
         if (!cleanPrompt) {
             return ctx.reply("Sertakan tugas yang ingin dikerjakan oleh agen, contoh:\n<code>.agen periksa status repositori git</code>", { parse_mode: "HTML", reply_to_message_id: ctx.message.message_id });
         }
@@ -964,27 +1451,57 @@ bot.on("text", async (ctx) => {
         return;
     }
 
-    // E. Rute Mode Cepat (Fast AI Chat dengan Typing Kontinu)
+    // E. Rute Mode Cepat (Fast AI Chat di VPS 1 - tidak memblokir / terblokir task VPS 2)
     if (!cleanPrompt) {
         return ctx.reply("Sertakan pertanyaan atau pesan untuk AI.", { reply_to_message_id: ctx.message.message_id });
     }
 
+    const fastTaskId = `fast_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+    const runningFastCount = Array.from(activeAgentTasks.values()).filter((t) => t.type === "fast_ai").length;
     const chatId = ctx.chat.id;
     const existingSession = chatSessions.get(chatId);
-    const isResuming = Boolean(existingSession && existingSession.conversationId);
-    const conversationId = existingSession?.conversationId || null;
+    const isResuming = Boolean(existingSession && existingSession.conversationId && runningFastCount === 0);
+    const conversationId = isResuming ? (existingSession?.conversationId || null) : null;
 
     const stopTyping = startContinuousTyping(ctx.telegram, chatId);
+
+    const fastTaskHandle = {
+        id: fastTaskId,
+        type: "fast_ai",
+        chatId,
+        prompt: cleanPrompt,
+        startTime: Date.now(),
+        isRunning: true,
+        isCancelled: false,
+        stopTyping,
+        cancel: () => {}
+    };
+    activeAgentTasks.set(fastTaskId, fastTaskHandle);
+
+    const taskRunner = runAgyTask(finalPromptWithContext, {
+        effort: "low",
+        remote: false,
+        timeoutMs: 60 * 60 * 1000,
+        conversationId,
+        isResuming
+    });
+
+    fastTaskHandle.taskRunner = taskRunner;
+    fastTaskHandle.cancel = () => {
+        fastTaskHandle.isRunning = false;
+        fastTaskHandle.isCancelled = true;
+        stopTyping();
+        taskRunner.cancel();
+    };
+
+    if (fastTaskHandle.isCancelled) {
+        taskRunner.cancel();
+    }
 
     // Jalankan chat AI di background tanpa menahan polling update Telegraf
     (async () => {
         try {
-            const resultObj = await runAgyTask(finalPromptWithContext, {
-                effort: "low",
-                timeoutMs: 60 * 60 * 1000,
-                conversationId,
-                isResuming
-            });
+            const resultObj = await taskRunner;
             stopTyping();
 
             if (resultObj.conversationId) {
@@ -1017,7 +1534,12 @@ bot.on("text", async (ctx) => {
             if (isResuming) {
                 chatSessions.delete(chatId);
             }
+            if (err.isCancelled || err.message === "TASK_CANCELLED_BY_USER" || fastTaskHandle.isCancelled) {
+                return;
+            }
             await ctx.reply(`Error: ${err.message}`, { reply_to_message_id: ctx.message.message_id });
+        } finally {
+            activeAgentTasks.delete(fastTaskId);
         }
     })().catch((err) => {
         console.error("[FAST AI CHAT ERR]", err);
@@ -1026,6 +1548,16 @@ bot.on("text", async (ctx) => {
 
 // Handler Foto Masuk (dengan atau tanpa caption)
 bot.on("photo", async (ctx) => {
+    const caption = (ctx.message.caption || "").trim();
+    if (/^[!.\/]?(tourl|url)\b/i.test(caption)) {
+        const photos = ctx.message.photo;
+        if (photos && photos.length > 0) {
+            const photo = photos[photos.length - 1];
+            return processTourl(ctx, photo.file_id, "jpg").catch((err) => {
+                console.error("[TOURL PHOTO ERR]", err);
+            });
+        }
+    }
     handlePhotoMessage(ctx, runAgentFlow).catch((err) => {
         console.error("[PHOTO HANDLER ERR]", err);
     });
@@ -1047,6 +1579,22 @@ bot.on("video", async (ctx) => {
 
 // Handler Dokumen / Berkas Masuk (dengan atau tanpa caption)
 bot.on("document", async (ctx) => {
+    const caption = (ctx.message.caption || "").trim();
+    if (/^[!.\/]?(tourl|url)\b/i.test(caption)) {
+        const doc = ctx.message.document;
+        if (doc) {
+            const mime = (doc.mime_type || "").toLowerCase();
+            const fileName = (doc.file_name || "").toLowerCase();
+            const isImage = mime.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif|bmp)$/i.test(fileName);
+            if (isImage) {
+                const ext = path.extname(fileName).replace(".", "") || "jpg";
+                return processTourl(ctx, doc.file_id, ext).catch((err) => {
+                    console.error("[TOURL DOC ERR]", err);
+                });
+            }
+            return ctx.reply("⚠️ Fitur .tourl saat ini khusus untuk berkas gambar (JPG, PNG, WEBP, GIF).", { reply_to_message_id: ctx.message.message_id });
+        }
+    }
     handleDocumentMessage(ctx, runAgentFlow).catch((err) => {
         console.error("[DOCUMENT HANDLER ERR]", err);
     });
@@ -1058,6 +1606,13 @@ bot.on("document", async (ctx) => {
 bot.launch().then(async () => {
     console.log(`[TELEGRAM] Bot ${config.botName} (@agency_rdev_bot) aktif dan online.`);
 
+    // Inisialisasi pembersihan berkas CDN kedaluwarsa secara berkala
+    try {
+        startCdnCleanupJob();
+    } catch (cdnErr) {
+        console.error("[CDN INIT ERR]", cdnErr.message);
+    }
+
     // Registrasi menu native Telegram command (tombol [/] di pojok kiri bawah)
     try {
         await bot.telegram.setMyCommands([
@@ -1066,6 +1621,9 @@ bot.launch().then(async () => {
             { command: "pm2", description: "Status & proses layanan PM2" },
             { command: "agen", description: "Jalankan tugas coding & DevOps otonom" },
             { command: "ai", description: "Tanya jawab cepat AI" },
+            { command: "tasks", description: "Pantau tugas & proyek yang sedang berjalan" },
+            { command: "pending", description: "Input & cek daftar project sebelum push" },
+            { command: "tourl", description: "Buat URL gambar CDN (auto-hapus 1h)" },
             { command: "model", description: "Pilih & ganti engine model AI" },
             { command: "switch", description: "Manajemen & switch akun Antigravity" },
             { command: "reset", description: "Reset sesi percakapan obrolan" },

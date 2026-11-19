@@ -7,5 +7,10 @@ module.exports = {
     defaultCwd: "/home/rdev",
     agyBin: "/home/rdev/.local/bin/agy",
     nineRouterBase: "http://127.0.0.1:20128",
-    nineRouterApiKey: "sk-126f3551cde19729-hha6c8-42358f4d"
+    nineRouterApiKey: "sk-126f3551cde19729-hha6c8-42358f4d",
+    cdnDir: "/root/rhmt-dashboard/public/cdn",
+    cdnBaseUrl: "http://168.144.101.145/cdn",
+    cdnTtlMs: 60 * 60 * 1000, // 1 Jam auto-delete
+    vps2Host: "vps2",
+    vps2DownloadsDir: "/root/tg-agent-bot/downloads"
 };

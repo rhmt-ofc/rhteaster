@@ -1,9 +1,39 @@
 const fs = require("fs");
 const path = require("path");
 const https = require("https");
+const { execFileSync } = require("child_process");
+const config = require("../config");
 const { escapeHtml } = require("./systemMonitor");
 
 const DOWNLOADS_DIR = path.join(__dirname, "../downloads");
+const VPS2_HOST = config.vps2Host || "vps2";
+const VPS2_DOWNLOADS_DIR = config.vps2DownloadsDir || "/root/tg-agent-bot/downloads";
+
+/**
+ * Sinkronkan media unduhan ke VPS 2 Worker agar agen remote dapat membaca file via read_file.
+ * Mengembalikan path file yang dapat dibaca langsung oleh agen di VPS 2.
+ */
+function syncMediaToVps2(localPath) {
+    try {
+        const resolved = path.resolve(localPath);
+        const targetDir = path.resolve(VPS2_DOWNLOADS_DIR);
+        if (resolved.startsWith(targetDir + path.sep)) {
+            return resolved;
+        }
+        const fileName = path.basename(resolved);
+        const remotePath = `${VPS2_DOWNLOADS_DIR}/${fileName}`;
+        execFileSync("scp", [
+            "-p", "-q",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=8",
+            resolved,
+            `${VPS2_HOST}:${remotePath}`
+        ], { timeout: 25000, stdio: "ignore" });
+        return remotePath;
+    } catch (_) {
+        return localPath;
+    }
+}
 
 /**
  * Pastikan direktori unduhan tersedia
@@ -96,9 +126,10 @@ async function handlePhotoMessage(ctx, runAgentFlow) {
     try {
         const fileName = `img_${Date.now()}_${photo.file_unique_id || "photo"}.jpg`;
         const localPath = await downloadTelegramFile(ctx.telegram, photo.file_id, fileName);
+        const agentPath = syncMediaToVps2(localPath);
 
         const taskPrompt = (
-            `[Lampiran Gambar di VPS: ${localPath}]\n` +
+            `[Lampiran Gambar di VPS: ${agentPath}]\n` +
             `Instruksi Tuan Rahmat: "${caption}"\n\n` +
             `(Catatan: Berkas gambar ini tersimpan di VPS. Gunakan alat read_file pada path tersebut untuk melihat gambar dan berikan analisis lengkap).`
         );
@@ -129,11 +160,12 @@ async function handleAnimationOrVideoMessage(ctx, runAgentFlow) {
         const ext = isAnim ? "gif" : "mp4";
         const fileName = `media_${Date.now()}_${media.file_unique_id || "clip"}.${ext}`;
         const localPath = await downloadTelegramFile(ctx.telegram, media.file_id, fileName);
+        const agentPath = syncMediaToVps2(localPath);
 
         const taskPrompt = (
-            `[Lampiran ${isAnim ? "Animasi/GIF" : "Video"} di VPS: ${localPath}]\n` +
+            `[Lampiran ${isAnim ? "Animasi/GIF" : "Video"} di VPS: ${agentPath}]\n` +
             `Instruksi Tuan Rahmat: "${caption}"\n\n` +
-            `(Catatan: Berkas media tersimpan di VPS pada ${localPath}. Gunakan alat read_file langsung atau manfaatkan ffmpeg/ffprobe untuk memeriksa metadata dan mengekstrak frame gambar guna menganalisis visual serta audio secara detail).`
+            `(Catatan: Berkas media tersimpan di VPS pada ${agentPath}. Gunakan alat read_file langsung atau manfaatkan ffmpeg/ffprobe untuk memeriksa metadata dan mengekstrak frame gambar guna menganalisis visual serta audio secara detail).`
         );
 
         runAgentFlow(ctx, taskPrompt).catch((err) => {
@@ -160,9 +192,10 @@ async function handleDocumentMessage(ctx, runAgentFlow) {
 
     try {
         const localPath = await downloadTelegramFile(ctx.telegram, doc.file_id, rawName);
+        const agentPath = syncMediaToVps2(localPath);
 
         const taskPrompt = (
-            `[Lampiran Berkas di VPS: ${localPath} (${rawName})]\n` +
+            `[Lampiran Berkas di VPS: ${agentPath} (${rawName})]\n` +
             `Instruksi Tuan Rahmat: "${caption}"\n\n` +
             `(Catatan: Berkas ini telah diunduh dari Telegram ke sistem VPS. Periksa isinya jika diperlukan dan selesaikan instruksi).`
         );
@@ -208,9 +241,10 @@ async function handleReplyToMedia(ctx, runAgentFlow) {
         try {
             const fileName = `reply_img_${Date.now()}_${photo.file_unique_id || "photo"}.jpg`;
             const localPath = await downloadTelegramFile(ctx.telegram, photo.file_id, fileName);
+            const agentPath = syncMediaToVps2(localPath);
 
             const taskPrompt = (
-                `[Lampiran Gambar dari pesan yang di-reply: ${localPath}]\n` +
+                `[Lampiran Gambar dari pesan yang di-reply: ${agentPath}]\n` +
                 `Instruksi Tuan Rahmat: "${taskInstruction}"\n\n` +
                 `(Catatan: Periksa gambar tersebut menggunakan read_file pada path di atas dan berikan jawaban yang tepat).`
             );
@@ -232,9 +266,10 @@ async function handleReplyToMedia(ctx, runAgentFlow) {
         const rawName = doc.file_name || `reply_doc_${Date.now()}`;
         try {
             const localPath = await downloadTelegramFile(ctx.telegram, doc.file_id, rawName);
+            const agentPath = syncMediaToVps2(localPath);
 
             const taskPrompt = (
-                `[Lampiran Berkas dari pesan yang di-reply: ${localPath} (${rawName})]\n` +
+                `[Lampiran Berkas dari pesan yang di-reply: ${agentPath} (${rawName})]\n` +
                 `Instruksi Tuan Rahmat: "${taskInstruction}"\n\n` +
                 `(Catatan: Berkas ini telah diunduh dari Telegram ke VPS. Periksa isinya dan jawab instruksi Tuan Rahmat).`
             );
@@ -258,11 +293,12 @@ async function handleReplyToMedia(ctx, runAgentFlow) {
         try {
             const fileName = `reply_media_${Date.now()}_${media.file_unique_id || "clip"}.${ext}`;
             const localPath = await downloadTelegramFile(ctx.telegram, media.file_id, fileName);
+            const agentPath = syncMediaToVps2(localPath);
 
             const taskPrompt = (
-                `[Lampiran ${isAnim ? "Animasi/GIF" : "Video"} dari pesan yang di-reply: ${localPath}]\n` +
+                `[Lampiran ${isAnim ? "Animasi/GIF" : "Video"} dari pesan yang di-reply: ${agentPath}]\n` +
                 `Instruksi Tuan Rahmat: "${taskInstruction}"\n\n` +
-                `(Catatan: Berkas media tersimpan di VPS pada ${localPath}. Gunakan alat read_file langsung atau manfaatkan ffmpeg/ffprobe untuk memeriksa metadata dan mengekstrak frame gambar guna menganalisis visual serta audio secara detail).`
+                `(Catatan: Berkas media tersimpan di VPS pada ${agentPath}. Gunakan alat read_file langsung atau manfaatkan ffmpeg/ffprobe untuk memeriksa metadata dan mengekstrak frame gambar guna menganalisis visual serta audio secara detail).`
             );
 
             runAgentFlow(ctx, taskPrompt).catch((err) => {
